@@ -22,11 +22,6 @@ class Subject extends Model
         'is_active' => 'boolean'
     ];
 
-    // Relationships
-    public function exams()
-    {
-        return $this->hasMany(Exam::class);
-    }
 
     // Scopes
     public function scopeActive($query)
@@ -41,4 +36,38 @@ class Subject extends Model
               ->orWhere('code', 'LIKE', "%{$search}%");
         });
     }
+
+
+
+    // Many-to-Many: Exams that include this subject
+    public function exams()
+    {
+        return $this->belongsToMany(
+            Exam::class,
+            'exam_subjects',
+            'subject_id',
+            'exam_id'
+        )->withPivot('subject_order', 'marks_per_question', 'negative_marks')
+         ->withTimestamps();
+    }
+
+    // Many-to-Many: Exam assignments that include this subject
+    // This is the NEW relationship!
+    public function examAssignments()
+    {
+        return $this->belongsToMany(
+            ExamAssignment::class,
+            'exam_assignment_subjects',
+            'subject_id',
+            'exam_assignment_id'
+        )->withPivot('subject_order')
+         ->withTimestamps();
+    }
+
+    // Has many questions
+    public function questions()
+    {
+        return $this->hasMany(Question::class);
+    }
+
 }

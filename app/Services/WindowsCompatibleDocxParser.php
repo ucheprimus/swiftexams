@@ -11,7 +11,6 @@ class WindowsCompatibleDocxParser
         Log::info('WindowsCompatibleDocxParser: Starting to parse file: ' . $filePath);
         
         try {
-            // Check if file exists
             if (!file_exists($filePath)) {
                 throw new \Exception('File not found: ' . $filePath);
             }
@@ -19,11 +18,9 @@ class WindowsCompatibleDocxParser
             $fileSize = filesize($filePath);
             Log::info("File size: $fileSize bytes");
             
-            // Get file extension
             $extension = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
             Log::info("File extension: $extension");
             
-            // Extract text based on file type
             if ($extension === 'docx') {
                 $text = $this->extractFromDocxWindows($filePath);
             } elseif ($extension === 'doc') {
@@ -41,7 +38,6 @@ class WindowsCompatibleDocxParser
             Log::info('Extracted text length: ' . strlen($text) . ' characters');
             Log::debug('First 500 chars: ' . substr($text, 0, 500));
             
-            // Parse the extracted text
             return $this->parseText($text);
             
         } catch (\Exception $e) {
@@ -51,14 +47,10 @@ class WindowsCompatibleDocxParser
         }
     }
     
-    /**
-     * Extract text from DOCX file - Windows compatible
-     */
     private function extractFromDocxWindows($filePath)
     {
         Log::info('Attempting DOCX extraction on Windows...');
         
-        // Method 1: Try PHP's ZipArchive (most reliable on Windows)
         if (class_exists('ZipArchive')) {
             Log::info('Trying ZipArchive class method...');
             $text = $this->extractUsingZipArchive($filePath);
@@ -70,7 +62,6 @@ class WindowsCompatibleDocxParser
             Log::warning('ZipArchive class not available');
         }
         
-        // Method 2: Try Windows-specific unzip (if 7-Zip or WinRAR is installed)
         Log::info('Trying Windows unzip command...');
         $text = $this->extractUsingWindowsUnzip($filePath);
         if (!empty($text)) {
@@ -78,7 +69,6 @@ class WindowsCompatibleDocxParser
             return $text;
         }
         
-        // Method 3: Try reading raw binary as last resort
         Log::info('Trying binary parsing method...');
         $text = $this->extractFromBinary($filePath);
         if (!empty($text)) {
@@ -89,9 +79,6 @@ class WindowsCompatibleDocxParser
         throw new \Exception('Failed to extract text from DOCX file. Please save as .txt file instead.');
     }
     
-    /**
-     * Extract using PHP's ZipArchive class - IMPROVED WITH LINE BREAKS
-     */
     private function extractUsingZipArchive($filePath)
     {
         try {
@@ -105,7 +92,6 @@ class WindowsCompatibleDocxParser
             
             Log::info('ZipArchive opened successfully, looking for word/document.xml...');
             
-            // Try to read document.xml
             $xml = $zip->getFromName('word/document.xml');
             
             if ($xml === false) {
@@ -126,13 +112,9 @@ class WindowsCompatibleDocxParser
         }
     }
     
-    /**
-     * Extract using Windows unzip commands (7-Zip or WinRAR) - IMPROVED
-     */
     private function extractUsingWindowsUnzip($filePath)
     {
         try {
-            // Create a temporary directory
             $tempDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'docx_parse_' . uniqid();
             
             if (!mkdir($tempDir, 0755, true)) {
@@ -142,11 +124,10 @@ class WindowsCompatibleDocxParser
             
             Log::info('Created temp directory: ' . $tempDir);
             
-            // Try 7-Zip first (more common on Windows)
             $sevenZipPaths = [
                 'C:\\Program Files\\7-Zip\\7z.exe',
                 'C:\\Program Files (x86)\\7-Zip\\7z.exe',
-                '7z' // If in PATH
+                '7z'
             ];
             
             foreach ($sevenZipPaths as $sevenZip) {
@@ -164,7 +145,6 @@ class WindowsCompatibleDocxParser
                         $xmlContent = file_get_contents($xmlPath);
                         $text = $this->extractTextFromXmlImproved($xmlContent);
                         
-                        // Clean up
                         $this->deleteDirectory($tempDir);
                         
                         return $text;
@@ -172,7 +152,6 @@ class WindowsCompatibleDocxParser
                 }
             }
             
-            // Clean up if failed
             $this->deleteDirectory($tempDir);
             
         } catch (\Exception $e) {
@@ -182,9 +161,6 @@ class WindowsCompatibleDocxParser
         return '';
     }
     
-    /**
-     * Extract by reading raw binary data (most aggressive fallback)
-     */
     private function extractFromBinary($filePath)
     {
         try {
@@ -193,7 +169,6 @@ class WindowsCompatibleDocxParser
             $contentLength = strlen($content);
             Log::info("Binary content length: $contentLength bytes");
             
-            // Try to extract and parse XML from binary
             $xmlStart = strpos($content, '<?xml');
             if ($xmlStart !== false) {
                 Log::info('Found XML start at position: ' . $xmlStart);
@@ -213,19 +188,13 @@ class WindowsCompatibleDocxParser
         return '';
     }
     
-    /**
-     * Extract text from .doc files (older Word format)
-     */
     private function extractFromDoc($filePath)
     {
         try {
-            // Fallback: Try reading as binary and extract readable text
             $content = file_get_contents($filePath);
             
-            // Remove null bytes and control characters
             $text = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x80-\x9F]/u', '', $content);
             
-            // Extract only readable ASCII/UTF-8 text
             $text = preg_replace('/[^\x20-\x7E\n\r\t\xA0-\xFF]/u', ' ', $text);
             
             return $text;
@@ -236,9 +205,6 @@ class WindowsCompatibleDocxParser
         }
     }
     
-    /**
-     * IMPROVED: Extract text from Word XML with proper line breaks
-     */
     private function extractTextFromXmlImproved($xmlContent)
     {
         $text = '';
@@ -246,19 +212,15 @@ class WindowsCompatibleDocxParser
         try {
             Log::info('Parsing XML content with improved method, length: ' . strlen($xmlContent));
             
-            // Load XML properly using DOMDocument for better parsing
             $dom = new \DOMDocument();
             
-            // Suppress warnings for malformed XML
             libxml_use_internal_errors(true);
             $dom->loadXML($xmlContent);
             libxml_clear_errors();
             
-            // Get all paragraph elements (w:p)
             $paragraphs = $dom->getElementsByTagNameNS('*', 'p');
             
             if ($paragraphs->length === 0) {
-                // Fallback to searching without namespace
                 $paragraphs = $dom->getElementsByTagName('p');
             }
             
@@ -269,7 +231,6 @@ class WindowsCompatibleDocxParser
             foreach ($paragraphs as $paragraph) {
                 $paragraphText = '';
                 
-                // Get all text elements (w:t) within this paragraph
                 $textNodes = $paragraph->getElementsByTagNameNS('*', 't');
                 
                 if ($textNodes->length === 0) {
@@ -282,18 +243,15 @@ class WindowsCompatibleDocxParser
                 
                 $paragraphText = trim($paragraphText);
                 
-                // Only add non-empty paragraphs
                 if (!empty($paragraphText)) {
                     $textLines[] = $paragraphText;
                 }
             }
             
-            // Join paragraphs with newlines
             $text = implode("\n", $textLines);
             
             Log::info('Extracted text with ' . count($textLines) . ' lines');
             
-            // Decode HTML entities
             $text = html_entity_decode($text, ENT_QUOTES | ENT_XML1, 'UTF-8');
             
             Log::info('Extracted final text length: ' . strlen(trim($text)));
@@ -301,7 +259,6 @@ class WindowsCompatibleDocxParser
         } catch (\Exception $e) {
             Log::error('Improved XML parsing failed: ' . $e->getMessage());
             
-            // Fallback to old method
             Log::info('Falling back to basic XML parsing...');
             return $this->extractTextFromXml($xmlContent);
         }
@@ -309,9 +266,6 @@ class WindowsCompatibleDocxParser
         return trim($text);
     }
     
-    /**
-     * LEGACY: Original XML extraction (kept as fallback)
-     */
     private function extractTextFromXml($xmlContent)
     {
         $text = '';
@@ -319,20 +273,16 @@ class WindowsCompatibleDocxParser
         try {
             Log::info('Parsing XML content (legacy method), length: ' . strlen($xmlContent));
             
-            // Remove namespaces for easier parsing
             $xmlContent = preg_replace('/xmlns:[^=]*="[^"]*"/i', '', $xmlContent);
             $xmlContent = preg_replace('/w:/i', '', $xmlContent);
             
-            // Extract all text from <t> tags
             if (preg_match_all('/<t[^>]*>([^<]*)<\/t>/si', $xmlContent, $matches)) {
                 Log::info('Found ' . count($matches[1]) . ' text elements');
                 $text = implode(' ', $matches[1]);
             }
             
-            // Decode HTML entities
             $text = html_entity_decode($text, ENT_QUOTES | ENT_XML1, 'UTF-8');
             
-            // Clean up excessive whitespace but preserve line breaks
             $text = preg_replace('/[ \t]+/', ' ', $text);
             $text = preg_replace('/\n\s*\n+/', "\n\n", $text);
             
@@ -346,32 +296,30 @@ class WindowsCompatibleDocxParser
     }
     
     /**
-     * IMPROVED: Parse extracted text into structured exam data
-     * Now handles both line-separated AND inline formats
+     * FIXED: Main parse method with improved logging
      */
     private function parseText($text)
     {
-        // Normalize line endings
+        // Log raw text for debugging
+        Log::info('=== RAW EXTRACTED TEXT (first 1000 chars) ===');
+        Log::info(substr($text, 0, 1000));
+        Log::info('=== END RAW TEXT ===');
+        
         $text = str_replace(["\r\n", "\r"], "\n", $text);
         
-        // Check if we have proper line breaks or everything is on one line
         $lines = explode("\n", $text);
-        $hasProperLineBreaks = count($lines) > 3;
         
-        Log::info('Total lines to parse: ' . count($lines));
-        Log::info('Has proper line breaks: ' . ($hasProperLineBreaks ? 'YES' : 'NO'));
-        
-        if ($hasProperLineBreaks) {
-            // Use line-based parsing
-            return $this->parseTextByLines($lines);
-        } else {
-            // Use inline parsing for documents without line breaks
-            return $this->parseTextInline($text);
+        // Debug: Show first 20 lines
+        Log::info('First 20 lines of document:');
+        foreach (array_slice($lines, 0, 20) as $i => $line) {
+            Log::info("Line $i: " . json_encode(trim($line)));
         }
+        
+        return $this->parseTextByLines($lines);
     }
     
     /**
-     * Parse text that has proper line breaks (original method)
+     * FIXED: Correctly parse 6 subjects from template
      */
     private function parseTextByLines($lines)
     {
@@ -382,30 +330,35 @@ class WindowsCompatibleDocxParser
         $subjectOrder = 0;
         
         foreach ($lines as $lineNum => $line) {
+            $originalLine = $line;
             $line = trim($line);
             
             if (empty($line)) {
                 continue;
             }
             
-            // Debug log for first few lines
+            // Debug first 30 lines
             if ($lineNum < 30) {
                 Log::debug("Line $lineNum: " . substr($line, 0, 100));
             }
             
-            // Check for SUBJECT: pattern
-            if (preg_match('/^SUBJECT:\s*(.+)$/i', $line, $matches)) {
+            // FIXED: Better SUBJECT detection with more flexible regex
+            if (preg_match('/^SUBJECT\s*[:\-]\s*(.+)$/i', $line, $matches)) {
+                // Save previous question if exists
                 if ($currentQuestion && $currentSubject) {
                     $currentSubject['questions'][] = $currentQuestion;
                     $currentQuestion = null;
                 }
                 
+                // Save previous subject if exists
                 if ($currentSubject && !empty($currentSubject['questions'])) {
                     $subjects[] = $currentSubject;
                 }
                 
                 $subjectOrder++;
                 $subjectName = trim($matches[1]);
+                
+                Log::info("=== FOUND SUBJECT #$subjectOrder: $subjectName ===");
                 
                 $currentSubject = [
                     'name' => $subjectName,
@@ -414,22 +367,25 @@ class WindowsCompatibleDocxParser
                 ];
                 $questionNumber = 0;
                 
-                Log::info("Found subject: $subjectName");
                 continue;
             }
             
-            // Check for Question pattern
-            if (preg_match('/^(?:Question\s*\d+|Q\.?\s*\d+|\d+\.|\d+\))\s*[:\.]?\s*(.+)$/i', $line, $matches)) {
+            // FIXED: Better Question detection - handles "Question 1:", "Question 2 (Message-based):"
+            if (preg_match('/^(?:Question\s*\d+|Q\.?\s*\d+|\d+\.|\d+\))[^:]*[:\.]?\s*(.+)$/i', $line, $matches)) {
+                // Save previous question
                 if ($currentQuestion && $currentSubject) {
                     $currentSubject['questions'][] = $currentQuestion;
                 }
                 
+                // Create default subject if none exists
                 if (!$currentSubject) {
+                    $subjectOrder++;
                     $currentSubject = [
                         'name' => 'General',
-                        'order' => 1,
+                        'order' => $subjectOrder,
                         'questions' => []
                     ];
+                    Log::warning("No subject found before question, created 'General' subject");
                 }
                 
                 $questionNumber++;
@@ -446,18 +402,32 @@ class WindowsCompatibleDocxParser
                 continue;
             }
             
-            // Check for options
+            // FIXED: Handle multi-line questions (if question text continues on next line)
+            if ($currentQuestion && empty($currentQuestion['options'])) {
+                // Check if this line might be the start of options
+                if (preg_match('/^([A-D])[\)\.]\s*/i', $line)) {
+                    // It's an option, handle it below
+                } else {
+                    // It's continuation of question text
+                    $currentQuestion['text'] .= ' ' . $line;
+                    continue;
+                }
+            }
+            
+            // FIXED: Option detection with better error handling
             if (preg_match('/^([A-D])[\)\.]\s*(.+)$/i', $line, $matches)) {
                 if ($currentQuestion) {
                     $optionLetter = strtoupper($matches[1]);
                     $optionText = trim($matches[2]);
                     $isCorrect = false;
                     
-                    $correctMarkers = ['✓', '√', '*', '[CORRECT]', '(correct)'];
+                    // Check for correct answer markers
+                    $correctMarkers = ['✓', '√', '*', '[CORRECT]', '(correct)', '✔'];
                     foreach ($correctMarkers as $marker) {
                         if (stripos($optionText, $marker) !== false) {
                             $isCorrect = true;
-                            $optionText = str_ireplace($correctMarkers, '', $optionText);
+                            // Remove marker from option text
+                            $optionText = str_replace($marker, '', $optionText);
                             $optionText = trim($optionText);
                             break;
                         }
@@ -469,13 +439,9 @@ class WindowsCompatibleDocxParser
                         'option_letter' => $optionLetter
                     ];
                     
-                    Log::debug("Found option $optionLetter" . ($isCorrect ? ' (CORRECT)' : ''));
+                    Log::debug("Found option $optionLetter: " . substr($optionText, 0, 30) . ($isCorrect ? ' (CORRECT)' : ''));
                 }
                 continue;
-            }
-            
-            if ($currentQuestion && empty($currentQuestion['options'])) {
-                $currentQuestion['text'] .= ' ' . $line;
             }
         }
         
@@ -488,12 +454,15 @@ class WindowsCompatibleDocxParser
             $subjects[] = $currentSubject;
         }
         
+        Log::info("=== PARSING COMPLETE ===");
+        Log::info("Total subjects found: " . count($subjects));
+        foreach ($subjects as $index => $subject) {
+            Log::info("Subject {$subject['name']} has " . count($subject['questions']) . " questions");
+        }
+        
         return $this->validateAndCleanup($subjects);
     }
     
-    /**
-     * NEW: Parse text that's all on one line (inline format)
-     */
     private function parseTextInline($text)
     {
         Log::info('Using inline parsing method...');
@@ -501,14 +470,12 @@ class WindowsCompatibleDocxParser
         $subjects = [];
         $subjectOrder = 0;
         
-        // Split by "SUBJECT:" to get different subjects
         $subjectParts = preg_split('/(SUBJECT:\s*[^Q]+)/i', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
         
         for ($i = 1; $i < count($subjectParts); $i += 2) {
             $subjectHeader = $subjectParts[$i] ?? '';
             $subjectContent = $subjectParts[$i + 1] ?? '';
             
-            // Extract subject name
             if (preg_match('/SUBJECT:\s*([^\n]+?)(?=Question|$)/i', $subjectHeader, $matches)) {
                 $subjectName = trim($matches[1]);
                 
@@ -521,7 +488,6 @@ class WindowsCompatibleDocxParser
                 
                 Log::info("Found subject: $subjectName");
                 
-                // Split by "Question" keyword
                 $questionParts = preg_split('/(Question\s+\d+\s*:)/i', $subjectContent, -1, PREG_SPLIT_DELIM_CAPTURE);
                 
                 $questionNumber = 0;
@@ -532,7 +498,6 @@ class WindowsCompatibleDocxParser
                     
                     $questionNumber++;
                     
-                    // Extract question text (everything before first option)
                     if (preg_match('/^(.*?)(?=\s*[A-D]\))/s', $questionContent, $textMatch)) {
                         $questionText = trim($textMatch[1]);
                     } else {
@@ -548,7 +513,6 @@ class WindowsCompatibleDocxParser
                     
                     Log::info("Found question #$questionNumber: " . substr($questionText, 0, 50));
                     
-                    // Extract all options with regex
                     preg_match_all('/([A-D])\)\s*([^✓A-D]+?)\s*(✓)?(?=\s*[A-D]\)|$)/i', $questionContent, $optionMatches, PREG_SET_ORDER);
                     
                     foreach ($optionMatches as $match) {
@@ -589,7 +553,6 @@ class WindowsCompatibleDocxParser
             throw new \Exception('No subjects or questions found. Please check your document format. Make sure it has "SUBJECT: " headers and numbered questions.');
         }
         
-        // Ensure all questions have 4 options
         foreach ($subjects as $subIndex => &$subject) {
             if (empty($subject['questions'])) {
                 Log::warning("Subject '{$subject['name']}' has no questions, skipping");
@@ -622,7 +585,6 @@ class WindowsCompatibleDocxParser
                     }
                 }
                 
-                // Ensure at least one correct answer
                 $hasCorrect = false;
                 foreach ($question['options'] as $opt) {
                     if ($opt['is_correct']) {
@@ -644,7 +606,13 @@ class WindowsCompatibleDocxParser
             return $carry + count($subject['questions']);
         }, 0);
         
-        Log::info("Parsing complete: " . count($subjects) . " subjects, $totalQuestions questions");
+        Log::info("=== FINAL PARSING RESULT ===");
+        Log::info("Total subjects: " . count($subjects));
+        Log::info("Total questions: $totalQuestions");
+        
+        foreach ($subjects as $subject) {
+            Log::info("Subject: {$subject['name']} - Questions: " . count($subject['questions']));
+        }
         
         return [
             'subjects' => $subjects,
@@ -653,9 +621,6 @@ class WindowsCompatibleDocxParser
         ];
     }
     
-    /**
-     * Recursively delete a directory
-     */
     private function deleteDirectory($dir)
     {
         if (!is_dir($dir)) {

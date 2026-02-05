@@ -65,12 +65,7 @@ class Exam extends Model
         return $this->belongsTo(Subject::class);
     }
 
-    public function subjects()
-    {
-        return $this->belongsToMany(Subject::class, 'exam_subjects')
-                    ->withPivot('subject_order', 'marks_per_question', 'negative_marks')
-                    ->orderBy('subject_order');
-    }
+
 
     public function creator()
     {
@@ -91,7 +86,7 @@ class Exam extends Model
     public function scopePublished($query)
     {
         return $query->where('is_published', true)
-                     ->where('scheduled_at', '<=', now());
+            ->where('scheduled_at', '<=', now());
     }
 
     public function scopeBySubject($query, $subjectId)
@@ -106,17 +101,17 @@ class Exam extends Model
 
     public function scopeSearch($query, $search)
     {
-        return $query->where(function($q) use ($search) {
+        return $query->where(function ($q) use ($search) {
             $q->where('title', 'LIKE', "%{$search}%")
-              ->orWhere('description', 'LIKE', "%{$search}%");
+                ->orWhere('description', 'LIKE', "%{$search}%");
         });
     }
 
     public function scopeForUser($query, $userId)
     {
-        return $query->where(function($q) use ($userId) {
+        return $query->where(function ($q) use ($userId) {
             $q->where('created_by', $userId)
-              ->orWhere('is_published', true);
+                ->orWhere('is_published', true);
         });
     }
 
@@ -186,11 +181,13 @@ class Exam extends Model
 
     public function getIsReadyForPublishingAttribute()
     {
-        return $this->parsing_status === 'parsed' && 
-               $this->questions()->count() > 0 &&
-               !$this->is_published;
+        return $this->parsing_status === 'parsed' &&
+            $this->questions()->count() > 0 &&
+            !$this->is_published;
     }
 
+
+    // In Exam model
     public function getSummaryAttribute()
     {
         if ($this->is_multi_subject) {
@@ -198,8 +195,26 @@ class Exam extends Model
             $questionCount = $this->questions()->count();
             return "{$subjectCount} subjects, {$questionCount} questions";
         }
-        
+
+        // Return subject name if available
         return $this->subject ? $this->subject->name : 'No subject';
+    }
+
+    // Add this method to get a display subject name
+    public function getDisplaySubjectAttribute()
+    {
+        if ($this->is_multi_subject) {
+            $count = $this->subjects()->count();
+            if ($count === 0) return 'No Subjects';
+
+            // Get first subject name
+            $firstSubject = $this->subjects()->first();
+            if ($count === 1) return $firstSubject->name;
+
+            return $firstSubject->name . ' + ' . ($count - 1) . ' more';
+        }
+
+        return $this->subject ? $this->subject->name : 'No Subject';
     }
 
     public function getUploadInfoAttribute()
@@ -260,7 +275,36 @@ class Exam extends Model
         }
 
         // Owner or admin/examiner can publish
-        return $this->created_by === $user->id || 
-               $user->hasAnyRole(['admin', 'examiner', 'super-admin']);
+        return $this->created_by === $user->id ||
+            $user->hasAnyRole(['admin', 'examiner', 'super-admin']);
+    }
+
+    // Add this to your Exam model
+    public function attempts()
+    {
+        return $this->hasMany(ExamAttempt::class);
+    }
+
+
+
+
+    // Many-to-Many: All subjects in this exam (for multi-subject exams)
+    public function subjects()
+    {
+        return $this->belongsToMany(
+            Subject::class,
+            'exam_subjects',
+            'exam_id',
+            'subject_id'
+        )->withPivot('subject_order', 'marks_per_question', 'negative_marks')
+         ->withTimestamps()
+         ->orderBy('exam_subjects.subject_order');
+    }
+
+
+    // Has many assignments
+    public function assignments()
+    {
+        return $this->hasMany(ExamAssignment::class);
     }
 }

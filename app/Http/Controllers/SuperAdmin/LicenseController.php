@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\SuperAdmin;
 
 use App\Http\Controllers\Controller;
+use App\Models\LicensePin;
 use App\Services\LicenseService;
 use Illuminate\Http\Request;
 
@@ -128,4 +129,47 @@ class LicenseController extends Controller
             'Content-Disposition' => 'attachment; filename="license_pins_' . date('Y-m-d') . '.csv"',
         ]);
     }
+
+
+    /**
+ * Generate license pins (for super admin)
+ */
+public function generateLicensePins(int $count, int $points, ?float $amount = null, int $expiresInDays = 365): array
+{
+    $pins = [];
+    
+    for ($i = 0; $i < $count; $i++) {
+        $pin = LicensePin::create([
+            'pin' => $this->generatePin(),
+            'points' => $points,
+            'amount' => $amount,
+            'currency' => 'NGN', // or 'USD' depending on your needs
+            'status' => 'active',
+            'generated_by' => auth()->id(),
+            'expires_at' => now()->addDays($expiresInDays),
+        ]);
+        
+        $pins[] = [
+            'id' => $pin->id,
+            'pin' => $pin->pin,
+            'points' => $pin->points,
+            'amount' => $pin->amount,
+            'expires_at' => $pin->expires_at->format('Y-m-d'),
+        ];
+    }
+    
+    return $pins;
+}
+
+/**
+ * Generate unique pin code
+ */
+private function generatePin(): string
+{
+    do {
+        $pin = strtoupper(substr(md5(uniqid()), 0, 12));
+    } while (LicensePin::where('pin', $pin)->exists());
+
+    return $pin;
+}
 }

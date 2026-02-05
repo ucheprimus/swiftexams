@@ -9,6 +9,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
 
 class CandidateController extends Controller
 {
@@ -24,55 +26,56 @@ class CandidateController extends Controller
      */
 
     public function index(Request $request)
-{
-    $institution = Auth::user()->institution;
-    
-    if (!$institution) {
-        return response()->json(['error' => 'No institution found'], 404);
-    }
+    {
+        $institution = Auth::user()->institution;
 
-    $query = $institution->candidates();
+        if (!$institution) {
+            return response()->json(['error' => 'No institution found'], 404);
+        }
 
-    // Search filter
-    if ($request->has('search') && !empty($request->search)) {
-        $search = $request->search;
-        $query->where(function ($q) use ($search) {
-            $q->where('name', 'like', "%{$search}%")
-              ->orWhere('email', 'like', "%{$search}%")
-              ->orWhere('class', 'like', "%{$search}%")
-              ->orWhere('password', 'like', "%{$search}%");
+        $query = $institution->candidates();
+
+        // Search filter
+        if ($request->has('search') && !empty($request->search)) {
+            $search = $request->search;
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('email', 'like', "%{$search}%")
+                    ->orWhere('class', 'like', "%{$search}%")
+              ->orWhere('registration_number', 'like', "%{$search}%"); // ADD THIS
+            });
+        }
+
+        // Class filter
+        if ($request->has('class') && !empty($request->class)) {
+            $query->where('class', $request->class);
+        }
+
+        // Active filter
+        if ($request->has('active') && $request->active !== null) {
+            $query->where('is_active', filter_var($request->active, FILTER_VALIDATE_BOOLEAN));
+        }
+
+        // Pagination
+        $perPage = $request->per_page ?? 20;
+        $candidates = $query->latest()->paginate($perPage);
+
+        // Include passwords in the response
+        $candidates->getCollection()->transform(function ($candidate) {
+            return $candidate->withPassword();
         });
+
+        return response()->json([
+            'success' => true,
+            'data' => $candidates,
+            'stats' => [
+                'total' => $institution->candidates()->count(),
+                'active' => $institution->candidates()->where('is_active', true)->count(),
+                'classes' => $institution->candidates()->distinct('class')->pluck('class'),
+            ]
+        ]);
     }
 
-    // Class filter
-    if ($request->has('class') && !empty($request->class)) {
-        $query->where('class', $request->class);
-    }
-
-    // Active filter
-    if ($request->has('active') && $request->active !== null) {
-        $query->where('is_active', filter_var($request->active, FILTER_VALIDATE_BOOLEAN));
-    }
-
-    // Pagination
-    $perPage = $request->per_page ?? 20;
-    $candidates = $query->latest()->paginate($perPage);
-
-    // Include passwords in the response
-    $candidates->getCollection()->transform(function ($candidate) {
-        return $candidate->withPassword();
-    });
-
-    return response()->json([
-        'success' => true,
-        'data' => $candidates,
-        'stats' => [
-            'total' => $institution->candidates()->count(),
-            'active' => $institution->candidates()->where('is_active', true)->count(),
-            'classes' => $institution->candidates()->distinct('class')->pluck('class'),
-        ]
-    ]);
-}
 
     /**
      * Store a new candidate
@@ -81,12 +84,12 @@ class CandidateController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:200',
+            'registration_number' => 'nullable|string|max:50|unique:candidates,registration_number',
             'email' => 'nullable|email|max:100|unique:candidates,email',
             'phone' => 'nullable|string|max:20',
             'gender' => 'nullable|in:male,female,other',
             'date_of_birth' => 'nullable|date',
             'class' => 'required|string|max:100',
-            'password' => 'nullable|string|size:6|regex:/^[A-Z0-9]+$/',
         ]);
 
         if ($validator->fails()) {
@@ -97,7 +100,7 @@ class CandidateController extends Controller
         }
 
         $institution = Auth::user()->institution;
-        
+
         if (!$institution) {
             return response()->json(['error' => 'No institution found'], 404);
         }
@@ -106,22 +109,34 @@ class CandidateController extends Controller
             // Prepare data
             $data = $request->all();
             $data['institution_id'] = $institution->id;
-            
-            // Generate password if not provided
-            if (empty($data['password'])) {
-                $data['password'] = Candidate::generatePassword();
+
+            // Handle registration number
+            if (empty($data['registration_number'])) {
+                // Generate random alphanumeric registration number between 4-8 characters
+                $data['registration_number'] = $this->generateSimpleRegistrationNumber();
             }
-            
-            // Store password in uppercase
-            $data['password'] = strtoupper($data['password']);
-            
+
+            // Set password to registration number for login
+            $data['password'] = strtoupper($data['registration_number']);
+
             // Create candidate
             $candidate = Candidate::create($data);
 
             return response()->json([
                 'success' => true,
                 'message' => 'Candidate added successfully',
-                'data' => $candidate->withPassword(), // Include password in response
+                'data' => [
+                    'id' => $candidate->id,
+                    'name' => $candidate->name,
+                    'registration_number' => $candidate->registration_number,
+                    'email' => $candidate->email,
+                    'class' => $candidate->class,
+                    'phone' => $candidate->phone,
+                    'gender' => $candidate->gender,
+                    'date_of_birth' => $candidate->date_of_birth,
+                    'password' => $candidate->password, // Same as registration number
+                    'is_active' => $candidate->is_active,
+                ],
             ], 201);
         } catch (\Exception $e) {
             return response()->json([
@@ -129,6 +144,37 @@ class CandidateController extends Controller
                 'message' => 'Failed to add candidate: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Generate a simple random alphanumeric registration number
+     * Between 4-8 characters, random length
+     */
+    private function generateSimpleRegistrationNumber()
+    {
+        // Generate random length between 4 and 8
+        $length = rand(4, 8);
+
+        // Available characters (removed similar looking characters if needed)
+        // You can customize this as needed
+        $characters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Removed: I, O, 0, 1, 8 (ambiguous)
+
+        $registrationNumber = '';
+
+        for ($i = 0; $i < $length; $i++) {
+            $registrationNumber .= $characters[rand(0, strlen($characters) - 1)];
+        }
+
+        // Ensure uniqueness
+        while (Candidate::where('registration_number', $registrationNumber)->exists()) {
+            // Regenerate if duplicate
+            $registrationNumber = '';
+            for ($i = 0; $i < $length; $i++) {
+                $registrationNumber .= $characters[rand(0, strlen($characters) - 1)];
+            }
+        }
+
+        return $registrationNumber;
     }
 
     /**
@@ -164,7 +210,7 @@ class CandidateController extends Controller
             'gender' => 'nullable|in:male,female,other',
             'date_of_birth' => 'nullable|date',
             'class' => 'required|string|max:100',
-            'password' => 'nullable|string|size:6|regex:/^[A-Z0-9]+$/',
+            'password' => 'nullable|string|regex:/^[A-Z0-9]{4,8}$/',
             'is_active' => 'nullable|boolean',
         ]);
 
@@ -177,12 +223,12 @@ class CandidateController extends Controller
 
         try {
             $data = $request->all();
-            
+
             // If password is being updated, ensure it's uppercase
             if (isset($data['password'])) {
                 $data['password'] = strtoupper($data['password']);
             }
-            
+
             $candidate->update($data);
 
             return response()->json([
@@ -241,7 +287,7 @@ class CandidateController extends Controller
         }
 
         $institutionId = Auth::user()->institution_id;
-        
+
         try {
             // Only delete candidates belonging to the user's institution
             $deleted = Candidate::where('institution_id', $institutionId)
@@ -267,7 +313,7 @@ class CandidateController extends Controller
     public function statistics()
     {
         $institution = Auth::user()->institution;
-        
+
         if (!$institution) {
             return response()->json(['error' => 'No institution found'], 404);
         }
@@ -300,96 +346,19 @@ class CandidateController extends Controller
         ]);
     }
 
-    /**
-     * Download CSV template
-     */
-
-
-// In app/Http/Controllers/Api/CandidateController.php
-
-public function downloadTemplate()
-{
-    try {
-        \Log::info('Template download requested by user: ' . Auth::id());
-        
-        // Return the template directly without calling the service
-        $headers = [
-            'Content-Type' => 'text/csv',
-            'Content-Disposition' => 'attachment; filename="candidate-import-template.csv"',
-            'Pragma' => 'no-cache',
-            'Expires' => '0',
-        ];
-
-        $callback = function() {
-            $file = fopen('php://output', 'w');
-            
-            if ($file === false) {
-                throw new \Exception('Could not open output stream');
-            }
-            
-            // Add BOM for UTF-8
-            fwrite($file, "\xEF\xBB\xBF");
-            
-            // Headers - Updated to match your import logic
-            $headers = [
-                'Full Name',           // Column A (required - maps to 'name')
-                'Email',               // Column B (optional)
-                'Phone',               // Column C (optional)
-                'Gender',              // Column D (optional: male/female/other)
-                'Date of Birth',       // Column E (optional: YYYY-MM-DD)
-                'Class',               // Column F (required)
-                'Password (6 chars)',  // Column G (optional - leave empty to auto-generate)
-            ];
-            
-            fputcsv($file, $headers);
-            
-            // Add instructional rows
-            fputcsv($file, ['# IMPORTANT: "Full Name" and "Class" are required fields']);
-            fputcsv($file, ['# Password: 6 characters, uppercase letters/numbers only (e.g., ABC123)']);
-            fputcsv($file, ['# Gender: male, female, or other (leave empty for unspecified)']);
-            fputcsv($file, ['# Date of Birth: YYYY-MM-DD format (e.g., 2005-03-15)']);
-            fputcsv($file, ['#']);
-            
-            // Example data
-            $examples = [
-                ['John Doe', 'john.doe@example.com', '+1234567890', 'male', '2005-03-15', '10A', 'ABC123'],
-                ['Jane Smith', 'jane.smith@example.com', '+1234567891', 'female', '2004-06-20', '10B', ''],
-                ['Alex Johnson', '', '', '', '', '11A', 'DEF456'],
-            ];
-            
-            foreach ($examples as $example) {
-                fputcsv($file, $example);
-            }
-            
-            fclose($file);
-        };
-        
-        \Log::info('Template generated successfully');
-        return response()->stream($callback, 200, $headers);
-        
-    } catch (\Exception $e) {
-        \Log::error('Template download failed: ' . $e->getMessage());
-        \Log::error('Stack trace: ' . $e->getTraceAsString());
-        
-        return response()->json([
-            'success' => false,
-            'message' => 'Failed to generate template: ' . $e->getMessage(),
-            'error_details' => env('APP_DEBUG') ? $e->getTraceAsString() : null
-        ], 500);
-    }
-}
 
     /**
      * Import candidates from CSV
      */
     public function import(Request $request)
     {
+
         $request->validate([
-            'file' => 'required|file|mimes:csv,txt|max:5120',
+            'file' => 'required|file|mimes:csv,txt,xlsx,xls|max:5120',
         ]);
 
         $institution = Auth::user()->institution;
-        
+
         if (!$institution) {
             return response()->json(['error' => 'No institution found'], 404);
         }
@@ -441,37 +410,144 @@ public function downloadTemplate()
     }
 
     // Add this to CandidateController.php - after the statistics method
-/**
- * Get unique classes for the institution
- */
-public function getClasses()
+    /**
+     * Get unique classes for the institution
+     */
+
+    // In CandidateController.php
+public function getClasses(Request $request)
 {
     try {
-        $institution = Auth::user()->institution;
+        $user = Auth::user();
         
-        if (!$institution) {
-            return response()->json(['error' => 'No institution found'], 404);
+        if (!$user->institution_id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No institution found for this user'
+            ], 400);
         }
-
-        // Get unique classes with student counts
-        $classes = DB::table('candidates')
-            ->select('class as name', DB::raw('COUNT(*) as student_count'))
-            ->where('institution_id', $institution->id)
-            ->where('is_active', true)
-            ->groupBy('class')
-            ->orderBy('class')
-            ->get();
-
+        
+        // Get unique classes from candidates in this institution
+        $classes = User::where('institution_id', $user->institution_id)
+            ->whereNotNull('class')
+            ->where('class', '!=', '')
+            ->distinct()
+            ->pluck('class')
+            ->filter()
+            ->values()
+            ->toArray();
+        
+        // Or if you have a separate Class model
+        // $classes = InstitutionClass::where('institution_id', $user->institution_id)->get();
+        
         return response()->json([
             'success' => true,
-            'data' => $classes
+            'data' => $classes,
+            'count' => count($classes)
         ]);
+        
     } catch (\Exception $e) {
-        \Log::error('Get classes error: ' . $e->getMessage());
         return response()->json([
             'success' => false,
-            'message' => 'Failed to fetch classes'
+            'message' => 'Failed to fetch classes: ' . $e->getMessage()
         ], 500);
     }
 }
+
+    public function downloadTemplate()
+    {
+        try {
+            $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+            $sheet = $spreadsheet->getActiveSheet();
+
+            // Set column widths
+            $sheet->getColumnDimension('A')->setWidth(20);
+            $sheet->getColumnDimension('B')->setWidth(25);
+            $sheet->getColumnDimension('C')->setWidth(15);
+            $sheet->getColumnDimension('D')->setWidth(10);
+            $sheet->getColumnDimension('E')->setWidth(15);
+            $sheet->getColumnDimension('F')->setWidth(20);
+            $sheet->getColumnDimension('G')->setWidth(12);
+
+            // Headers
+            $headers = ['Full Name', 'Email', 'Phone', 'Gender', 'Date of Birth', 'Class', 'Password'];
+            $sheet->fromArray($headers, null, 'A1');
+
+            // Header styling
+            $headerStyle = [
+                'font' => ['bold' => true, 'size' => 12, 'color' => ['rgb' => 'FFFFFF']],
+                'fill' => [
+                    'fillType' => \PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID,
+                    'startColor' => ['rgb' => '4472C4']
+                ],
+            ];
+            $sheet->getStyle('A1:G1')->applyFromArray($headerStyle);
+
+            // Sample data
+            $sampleData = [
+                ['John Smith', 'john.smith@example.com', '1234567890', 'male', '2005-03-15', 'Grade 10A', 'ABC123'],
+                ['Jane Doe', 'jane.doe@example.com', '0987654321', 'female', '2004-11-22', 'Grade 11B', ''],
+                ['Alex Johnson', '', '', '', '', 'Grade 9C', 'DEF456'],
+            ];
+
+            $sheet->fromArray($sampleData, null, 'A2');
+
+            // Format columns
+            $sheet->getStyle('C2:C4')->getNumberFormat()
+                ->setFormatCode(\PhpOffice\PhpSpreadsheet\Style\NumberFormat::FORMAT_TEXT);
+            $sheet->getStyle('E2:E4')->getNumberFormat()
+                ->setFormatCode('yyyy-mm-dd');
+
+            // Add a separator row
+            $sheet->setCellValue('A5', '');
+
+            // Instructions
+            $instructionRow = 6;
+            $instructions = [
+                ['⚠️ INSTRUCTIONS - DELETE THESE ROWS BEFORE IMPORTING ⚠️'],
+                ['1. REQUIRED: Full Name and Class must be filled'],
+                ['2. Password: 6 uppercase letters/numbers (leave empty to auto-generate)'],
+                ['3. Date format: YYYY-MM-DD (e.g., 2005-03-15)'],
+                ['4. Gender: male, female, or other (lowercase)'],
+                ['5. Delete rows 6-12 (these instruction rows) before importing'],
+                ['6. Do NOT change column order or headers'],
+            ];
+
+            foreach ($instructions as $index => $instruction) {
+                $sheet->setCellValue('A' . ($instructionRow + $index), $instruction[0]);
+            }
+
+            // Style instructions with yellow background
+            $sheet->getStyle('A6:G12')->applyFromArray([
+                'font' => ['italic' => true, 'size' => 10, 'color' => ['rgb' => '666666']],
+                'fill' => [
+                    'fillType' => \PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID,
+                    'startColor' => ['rgb' => 'FFF3CD'] // Light yellow
+                ]
+            ]);
+
+            // Make first instruction row bold and red
+            $sheet->getStyle('A6')->applyFromArray([
+                'font' => ['bold' => true, 'size' => 11, 'color' => ['rgb' => 'DC3545']],
+            ]);
+
+            // Create writer and save to temp file
+            $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
+
+            $tempFile = tempnam(sys_get_temp_dir(), 'candidate_template_');
+            $writer->save($tempFile);
+
+            return response()->download($tempFile, 'candidate-import-template.xlsx', [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ])->deleteFileAfterSend(true);
+        } catch (\Exception $e) {
+            \Log::error('Template download error: ' . $e->getMessage());
+            \Log::error($e->getTraceAsString());
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to generate template: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
 }

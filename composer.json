@@ -10,8 +10,10 @@
         "laravel/framework": "^12.0",
         "laravel/sanctum": "^4.2",
         "laravel/tinker": "^2.10.1",
-        "maatwebsite/excel": "^1.1",
+        "phpoffice/phpspreadsheet": "^5.4",
         "phpoffice/phpword": "^1.3",
+        "predis/predis": "^3.3",
+        "pusher/pusher-php-server": "^7.2",
         "spatie/laravel-permission": "^6.24"
     },
     "require-dev": {

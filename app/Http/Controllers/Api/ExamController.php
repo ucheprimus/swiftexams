@@ -117,221 +117,259 @@ class ExamController extends Controller
     /**
      * Create exam via file import
      */
+
     public function import(Request $request)
-    {
-        $validator = Validator::make($request->all(), [
-            'title' => 'required|string|max:255',
-            'file' => 'required|file|mimes:docx,doc,txt|max:20480',
+{
+    $validator = Validator::make($request->all(), [
+        'title' => 'required|string|max:255',
+        'file' => 'required|file|mimes:docx,doc,txt|max:20480',
+    ]);
+
+    if ($validator->fails()) {
+        return response()->json([
+            'success' => false,
+            'errors' => $validator->errors()
+        ], 422);
+    }
+
+    try {
+        $user = auth()->user();
+
+        if (!$user->hasAnyRole(['admin', 'examiner', 'super-admin'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthorized to create exams. Required roles: admin, examiner, or super-admin'
+            ], 403);
+        }
+
+        // FIXED: Use institution_id directly
+        $institutionId = $user->institution_id;
+        
+        if (!$institutionId) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No institution found for user'
+            ], 404);
+        }
+
+        $file = $request->file('file');
+        $originalName = $file->getClientOriginalName();
+        $fileName = time() . '_' . preg_replace('/[^A-Za-z0-9\.\-]/', '', $originalName);
+        $filePath = $file->storeAs('uploads/exams', $fileName, 'public');
+
+        $exam = Exam::create([
+            'institution_id' => $institutionId, // ADDED: institution_id
+            'title' => $request->title,
+            'description' => 'Imported from ' . $originalName,
+            'subject_id' => null, // Will be updated in parseExamDocument
+            'exam_type' => 'mixed',
+            'duration' => 180,
+            'total_marks' => 0,
+            'passing_marks' => 0,
+            'instructions' => 'Follow instructions in the question paper.',
+            'is_published' => false,
+            'is_multi_subject' => true,
+            'scheduled_at' => now()->addDays(7),
+            'created_by' => $user->id,
+            'exam_file_path' => $filePath,
+            'exam_file_name' => $fileName,
+            'exam_file_type' => 'document',
+            'parsing_status' => 'uploaded',
+            'file_analysis' => json_encode([
+                'original_name' => $originalName,
+                'file_size' => $file->getSize(),
+                'file_type' => $file->getClientOriginalExtension(),
+                'uploaded_at' => now()->toDateTimeString(),
+            ])
         ]);
 
-        if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'errors' => $validator->errors()
-            ], 422);
-        }
+        $this->parseExamDocument($exam);
 
-        try {
-            $user = auth()->user();
+        // Refresh to get updated subject_id
+        $exam->refresh();
 
-            if (!$user->hasAnyRole(['admin', 'examiner', 'super-admin'])) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Unauthorized to create exams. Required roles: admin, examiner, or super-admin'
-                ], 403);
-            }
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'exam_id' => $exam->id,
+                'title' => $exam->title,
+                'message' => 'Exam imported successfully. Processing questions...',
+                'parsing_status' => $exam->parsing_status,
+                'subject_id' => $exam->subject_id, // Add this for debugging
+                'subjects_count' => $exam->subjects()->count() // Add this for debugging
+            ]
+        ], 201);
+    } catch (\Exception $e) {
+        Log::error('Exam import failed: ' . $e->getMessage());
+        Log::error($e->getTraceAsString());
 
-            // FIXED: Use institution_id directly
-            $institutionId = $user->institution_id;
-            
-            if (!$institutionId) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'No institution found for user'
-                ], 404);
-            }
-
-            $file = $request->file('file');
-            $originalName = $file->getClientOriginalName();
-            $fileName = time() . '_' . preg_replace('/[^A-Za-z0-9\.\-]/', '', $originalName);
-            $filePath = $file->storeAs('uploads/exams', $fileName, 'public');
-
-            $exam = Exam::create([
-                'institution_id' => $institutionId,
-                'title' => $request->title,
-                'description' => 'Imported from ' . $originalName,
-                'subject_id' => null,
-                'exam_type' => 'mixed',
-                'duration' => 180,
-                'total_marks' => 0,
-                'passing_marks' => 0,
-                'instructions' => 'Follow instructions in the question paper.',
-                'is_published' => false,
-                'is_multi_subject' => true,
-                'scheduled_at' => now()->addDays(7),
-                'created_by' => $user->id,
-                'exam_file_path' => $filePath,
-                'exam_file_name' => $fileName,
-                'exam_file_type' => 'document',
-                'parsing_status' => 'uploaded',
-                'file_analysis' => json_encode([
-                    'original_name' => $originalName,
-                    'file_size' => $file->getSize(),
-                    'file_type' => $file->getClientOriginalExtension(),
-                    'uploaded_at' => now()->toDateTimeString(),
-                ])
-            ]);
-
-            $this->parseExamDocument($exam);
-
-            return response()->json([
-                'success' => true,
-                'data' => [
-                    'exam_id' => $exam->id,
-                    'title' => $exam->title,
-                    'message' => 'Exam imported successfully. Processing questions...',
-                    'parsing_status' => $exam->fresh()->parsing_status
-                ]
-            ], 201);
-        } catch (\Exception $e) {
-            Log::error('Exam import failed: ' . $e->getMessage());
-            Log::error($e->getTraceAsString());
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to import exam: ' . $e->getMessage()
-            ], 500);
-        }
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to import exam: ' . $e->getMessage()
+        ], 500);
     }
+}
+
 
     /**
      * Parse exam document
      */
-    private function parseExamDocument(Exam $exam)
-    {
+
+
+    /**
+ * Parse exam document
+ */
+private function parseExamDocument(Exam $exam)
+{
+    try {
+        Log::info("=== START PARSING EXAM #{$exam->id} ===");
+        $exam->update(['parsing_status' => 'parsing']);
+        
+        $filePath = storage_path('app/public/' . $exam->exam_file_path);
+
+        if (!file_exists($filePath)) {
+            throw new \Exception('Exam file not found at: ' . $filePath);
+        }
+
+        Log::info('File exists, size: ' . filesize($filePath) . ' bytes');
+        
+        $parser = new \App\Services\WindowsCompatibleDocxParser();
+        
         try {
-            Log::info("=== START PARSING EXAM #{$exam->id} ===");
-            $exam->update(['parsing_status' => 'parsing']);
-            
-            $filePath = storage_path('app/public/' . $exam->exam_file_path);
+            $parsedData = $parser->parse($filePath);
+            Log::info('Parser returned data:', [
+                'subjects_count' => count($parsedData['subjects'] ?? []),
+                'total_questions' => $parsedData['total_questions'] ?? 0
+            ]);
+        } catch (\Exception $parserError) {
+            Log::error('Parser service failed: ' . $parserError->getMessage());
+            throw new \Exception('Parser error: ' . $parserError->getMessage());
+        }
 
-            if (!file_exists($filePath)) {
-                throw new \Exception('Exam file not found at: ' . $filePath);
-            }
+        $totalMarks = 0;
+        $totalQuestions = 0;
 
-            Log::info('File exists, size: ' . filesize($filePath) . ' bytes');
+        if (empty($parsedData['subjects'])) {
+            Log::warning('No subjects found in parsed data');
+            throw new \Exception('No subjects found in the document');
+        }
+
+        $subjectIds = []; // Store created subject IDs
+        
+        // Create subjects and questions
+        foreach ($parsedData['subjects'] as $subjectData) {
+            Log::info("Processing subject: {$subjectData['name']} with " . count($subjectData['questions']) . " questions");
             
-            $parser = new \App\Services\WindowsCompatibleDocxParser();
+            // Generate proper subject code
+            $subjectCode = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $subjectData['name']), 0, 3)) . '_' . time();
             
-            try {
-                $parsedData = $parser->parse($filePath);
-                Log::info('Parser returned data:', [
-                    'subjects_count' => count($parsedData['subjects'] ?? []),
-                    'total_questions' => $parsedData['total_questions'] ?? 0
+            $subject = Subject::firstOrCreate(
+                [
+                    'name' => $subjectData['name']
+                ],
+                [
+                    'code' => $subjectCode,
+                    'description' => 'Auto-created from exam import: ' . $exam->title,
+                    'is_active' => true
+                ]
+            );
+            
+            $subjectIds[] = $subject->id; // Store subject ID
+            
+            Log::info("Subject created/found: {$subject->name} (ID: {$subject->id})");
+            
+            // Link subject to exam via pivot table
+            $exam->subjects()->syncWithoutDetaching([
+                $subject->id => [
+                    'subject_order' => $subjectData['order'],
+                    'marks_per_question' => 1,
+                    'negative_marks' => 0
+                ]
+            ]);
+            
+            // Create questions for this subject
+            foreach ($subjectData['questions'] as $questionData) {
+                $questionMarks = $questionData['marks'] ?? 1;
+                $totalMarks += $questionMarks;
+                $totalQuestions++;
+                
+                $question = Question::create([
+                    'exam_id' => $exam->id,
+                    'subject_id' => $subject->id,
+                    'question_text' => $questionData['text'] ?? 'No question text provided',
+                    'question_type' => 'mcq',
+                    'marks' => $questionMarks,
+                    'order' => $questionData['order'] ?? 1,
+                    'difficulty_level' => 'medium'
                 ]);
-            } catch (\Exception $parserError) {
-                Log::error('Parser service failed: ' . $parserError->getMessage());
-                throw new \Exception('Parser error: ' . $parserError->getMessage());
-            }
-
-            $totalMarks = 0;
-            $totalQuestions = 0;
-
-            if (empty($parsedData['subjects'])) {
-                Log::warning('No subjects found in parsed data');
-                throw new \Exception('No subjects found in the document');
-            }
-
-            // Create subjects and questions
-            foreach ($parsedData['subjects'] as $subjectData) {
-                Log::info("Processing subject: {$subjectData['name']} with " . count($subjectData['questions']) . " questions");
                 
-                // Generate proper subject code
-                $subjectCode = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $subjectData['name']), 0, 3)) . '_' . time();
+                Log::info("Created question #{$question->id}: " . substr($questionData['text'] ?? '', 0, 50));
                 
-                // Find or create subject (without institution_id constraint)
-                $subject = Subject::firstOrCreate(
-                    [
-                        'name' => $subjectData['name']
-                    ],
-                    [
-                        'code' => $subjectCode,
-                        'description' => 'Auto-created from exam import: ' . $exam->title,
-                        'is_active' => true
-                    ]
-                );
-                
-                Log::info("Subject created/found: {$subject->name} (ID: {$subject->id})");
-                
-                // Link subject to exam via pivot table
-                $exam->subjects()->syncWithoutDetaching([
-                    $subject->id => [
-                        'subject_order' => $subjectData['order'],
-                        'marks_per_question' => 1,
-                        'negative_marks' => 0
-                    ]
-                ]);
-                
-                // Create questions for this subject
-                foreach ($subjectData['questions'] as $questionData) {
-                    $questionMarks = $questionData['marks'] ?? 1;
-                    $totalMarks += $questionMarks;
-                    $totalQuestions++;
+                // Create options
+                if (!empty($questionData['options'])) {
+                    foreach ($questionData['options'] as $index => $optionData) {
+                        QuestionOption::create([
+                            'question_id' => $question->id,
+                            'option_text' => $optionData['text'] ?? 'No option text',
+                            'is_correct' => $optionData['is_correct'] ?? false,
+                            'option_letter' => $optionData['option_letter'] ?? chr(65 + $index),
+                            'order' => $index
+                        ]);
+                    }
                     
-                    $question = Question::create([
-                        'exam_id' => $exam->id,
-                        'subject_id' => $subject->id,
-                        'question_text' => $questionData['text'],
-                        'question_type' => 'mcq',
-                        'marks' => $questionMarks,
-                        'order' => $questionData['order'],
-                        'difficulty_level' => 'medium'
-                    ]);
+                    Log::info("Created " . count($questionData['options']) . " options for question #{$question->id}");
+                } else {
+                    Log::warning("No options found for question #{$question->id}");
                     
-                    Log::info("Created question #{$question->id}: " . substr($questionData['text'], 0, 50));
+                    // Create default options if none provided
+                    $defaultOptions = [
+                        ['text' => 'Option A', 'is_correct' => true, 'option_letter' => 'A'],
+                        ['text' => 'Option B', 'is_correct' => false, 'option_letter' => 'B'],
+                        ['text' => 'Option C', 'is_correct' => false, 'option_letter' => 'C'],
+                        ['text' => 'Option D', 'is_correct' => false, 'option_letter' => 'D'],
+                    ];
                     
-                    // Create options
-                    if (!empty($questionData['options'])) {
-                        foreach ($questionData['options'] as $index => $optionData) {
-                            QuestionOption::create([
-                                'question_id' => $question->id,
-                                'option_text' => $optionData['text'],
-                                'is_correct' => $optionData['is_correct'],
-                                'option_letter' => $optionData['option_letter'],
-                                'order' => $index
-                            ]);
-                        }
-                        
-                        Log::info("Created " . count($questionData['options']) . " options for question #{$question->id}");
-                    } else {
-                        Log::warning("No options found for question #{$question->id}");
+                    foreach ($defaultOptions as $index => $optionData) {
+                        QuestionOption::create([
+                            'question_id' => $question->id,
+                            'option_text' => $optionData['text'],
+                            'is_correct' => $optionData['is_correct'],
+                            'option_letter' => $optionData['option_letter'],
+                            'order' => $index
+                        ]);
                     }
                 }
             }
-
-            // Update exam with final stats
-            $exam->update([
-                'parsing_status' => 'parsed',
-                'total_marks' => $totalMarks,
-                'passing_marks' => round($totalMarks * 0.4),
-                'duration' => $parsedData['duration'] ?? 180,
-                'description' => "Imported exam with {$totalQuestions} questions across " . count($parsedData['subjects']) . " subject(s)"
-            ]);
-
-            Log::info("=== EXAM #{$exam->id} PARSED SUCCESSFULLY ===");
-            Log::info("Total: {$totalQuestions} questions, {$totalMarks} marks, " . count($parsedData['subjects']) . " subjects");
-            
-        } catch (\Exception $e) {
-            Log::error("=== EXAM PARSING FAILED FOR EXAM #{$exam->id} ===");
-            Log::error('Error: ' . $e->getMessage());
-            Log::error('Stack trace: ' . $e->getTraceAsString());
-            
-            $exam->update([
-                'parsing_status' => 'failed',
-                'parsing_error' => $e->getMessage()
-            ]);
         }
+
+        // FIX: Set the first subject as primary subject_id
+        $primarySubjectId = !empty($subjectIds) ? $subjectIds[0] : null;
+        
+        // Update exam with final stats
+        $exam->update([
+            'subject_id' => $primarySubjectId, // SET PRIMARY SUBJECT HERE
+            'parsing_status' => 'parsed',
+            'total_marks' => $totalMarks,
+            'passing_marks' => round($totalMarks * 0.4),
+            'duration' => $parsedData['duration'] ?? 180,
+            'description' => "Imported exam with {$totalQuestions} questions across " . count($parsedData['subjects']) . " subject(s)"
+        ]);
+
+        Log::info("=== EXAM #{$exam->id} PARSED SUCCESSFULLY ===");
+        Log::info("Total: {$totalQuestions} questions, {$totalMarks} marks, " . count($parsedData['subjects']) . " subjects");
+        Log::info("Primary subject ID set to: {$primarySubjectId}");
+        
+    } catch (\Exception $e) {
+        Log::error("=== EXAM PARSING FAILED FOR EXAM #{$exam->id} ===");
+        Log::error('Error: ' . $e->getMessage());
+        Log::error('Stack trace: ' . $e->getTraceAsString());
+        
+        $exam->update([
+            'parsing_status' => 'failed',
+            'parsing_error' => $e->getMessage()
+        ]);
     }
+}
 
     /**
      * Get exam details

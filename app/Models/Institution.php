@@ -87,4 +87,21 @@ public function activeLicensePins()
 {
     return $this->licensePins()->active();
 }
+
+
+
+
+
+
+    public function exams()
+    {
+        return $this->hasMany(Exam::class);
+    }
+
+
+
+    public function examAssignments()
+    {
+        return $this->hasMany(ExamAssignment::class);
+    }
 }

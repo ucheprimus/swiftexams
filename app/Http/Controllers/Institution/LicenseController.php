@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Institution;
 
 use App\Http\Controllers\Controller;
 use App\Services\LicenseService;
+use App\Models\Institution;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -17,7 +18,7 @@ class LicenseController extends Controller
     }
 
     /**
-     * Get institution license stats and balance
+     * Get license statistics
      */
     public function stats()
     {
@@ -30,30 +31,44 @@ class LicenseController extends Controller
             ], 404);
         }
         
-        $availablePins = $this->licenseService->getAvailablePins($institutionId);
-        $totalPins = $this->licenseService->getTotalPins($institutionId);
-        $usedPins = $this->licenseService->getUsedPins($institutionId);
+        // Get the license summary from service
+        $summary = $this->licenseService->getLicenseSummary($institutionId);
         
-        // Get monthly consumption
-        $monthlyConsumption = $this->licenseService->getMonthlyConsumption($institutionId);
+        // If you want to temporarily keep debug info for troubleshooting, use this:
+        // $summary['debug'] = $this->getDebugInfo($institutionId);
         
-        // Get upcoming expirations
-        $upcomingExpirations = $this->licenseService->getUpcomingExpirations($institutionId);
+        return response()->json($summary);
+    }
+
+    /**
+     * Get debug information (optional - for troubleshooting)
+     */
+    private function getDebugInfo($institutionId)
+    {
+        $institution = Institution::find($institutionId);
         
-        return response()->json([
-            'success' => true,
-            'data' => [
-                'balance' => [
-                    'available' => $availablePins,
-                    'total_purchased' => $totalPins,
-                    'total_consumed' => $usedPins,
-                    'balance_percentage' => $totalPins > 0 ? ($availablePins / $totalPins) * 100 : 0
-                ],
-                'monthly_usage' => $monthlyConsumption,
-                'upcoming_expirations' => $upcomingExpirations,
-                'institution_id' => $institutionId
+        if (!$institution) {
+            return ['error' => 'Institution not found'];
+        }
+        
+        return [
+            'institution_id' => $institution->id,
+            'institution_name' => $institution->name,
+            'institution_license_balance' => $institution->license_balance,
+            'license_pins_count' => $institution->licensePins()->count(),
+            'active_license_pins_count' => $institution->licensePins()->active()->count(),
+            'active_license_pins_points' => $institution->licensePins()->active()->sum('points'),
+            'license_consumptions_count' => $institution->licenseConsumptions()->count(),
+            'license_consumptions_total_points' => $institution->licenseConsumptions()->sum('points'),
+            'manual_calculation' => [
+                'total_from_active_pins' => $institution->licensePins()->active()->sum('points'),
+                'consumed_points_total' => $institution->licenseConsumptions()->sum('points'),
+                'calculated_available' => max(0, 
+                    $institution->licensePins()->active()->sum('points') - 
+                    $institution->licenseConsumptions()->sum('points')
+                ),
             ]
-        ]);
+        ];
     }
 
     /**
@@ -180,7 +195,6 @@ class LicenseController extends Controller
      */
     public function pricingPlans()
     {
-        // Hardcoded for now, will be from database later
         $plans = [
             [
                 'id' => 1,
@@ -189,7 +203,8 @@ class LicenseController extends Controller
                 'price_per_pin' => 50,
                 'total' => 5000,
                 'description' => 'Perfect for small classes',
-                'features' => ['Basic support', 'Email assistance']
+                'features' => ['Basic support', 'Email assistance'],
+                'popular' => false
             ],
             [
                 'id' => 2,
@@ -198,7 +213,8 @@ class LicenseController extends Controller
                 'price_per_pin' => 45,
                 'total' => 22500,
                 'description' => 'For medium-sized schools',
-                'features' => ['Priority support', 'Phone assistance', 'Bulk upload']
+                'features' => ['Priority support', 'Phone assistance', 'Bulk upload'],
+                'popular' => true
             ],
             [
                 'id' => 3,
@@ -207,7 +223,18 @@ class LicenseController extends Controller
                 'price_per_pin' => 40,
                 'total' => 40000,
                 'description' => 'For large institutions',
-                'features' => ['Dedicated support', 'Custom integration', 'Advanced analytics']
+                'features' => ['Dedicated support', 'Custom integration', 'Advanced analytics'],
+                'popular' => false
+            ],
+            [
+                'id' => 4,
+                'name' => 'State',
+                'pins' => 5000,
+                'price_per_pin' => 35,
+                'total' => 175000,
+                'description' => 'For state-wide deployment',
+                'features' => ['24/7 Support', 'API Access', 'Custom Development'],
+                'popular' => false
             ]
         ];
         
@@ -225,48 +252,156 @@ class LicenseController extends Controller
         $request->validate([
             'plan_id' => 'nullable|integer',
             'pins' => 'required|integer|min:10|max:10000',
-            'payment_method' => 'required|in:card,transfer'
+            'payment_method' => 'required|in:card,transfer',
+            'amount' => 'nullable|numeric|min:0'
         ]);
         
         $institutionId = Auth::user()->institution_id;
-        $institution = Auth::user()->institution;
+        $institution = Institution::find($institutionId);
         
-        // For now, create a manual purchase request
-        // When Paystack is integrated, this will create a payment link
+        if (!$institution) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Institution not found'
+            ], 404);
+        }
         
         $reference = 'PURCHASE-' . time() . '-' . strtoupper(substr(md5(microtime()), 0, 6));
+        $pins = $request->pins;
+        $amount = $request->amount ?? ($pins * 50);
         
         if ($request->payment_method === 'transfer') {
-            // Manual bank transfer
             return response()->json([
                 'success' => true,
                 'data' => [
                     'payment_method' => 'transfer',
                     'reference' => $reference,
-                    'amount' => $request->pins * 50, // ₦50 per pin
+                    'pins' => $pins,
+                    'amount' => $amount,
+                    'amount_formatted' => '₦' . number_format($amount, 2),
                     'bank_details' => [
                         'bank_name' => 'GTBank',
                         'account_name' => 'SwiftExamz Limited',
                         'account_number' => '0123456789',
                         'reference' => $reference
                     ],
-                    'instructions' => 'Send payment proof to payments@swiftexamz.com',
-                    'status' => 'pending'
+                    'instructions' => 'Send payment proof to payments@swiftexamz.com. Pins will be added within 24 hours after payment confirmation.',
+                    'status' => 'pending',
+                    'created_at' => now()->format('Y-m-d H:i:s')
                 ],
                 'message' => 'Bank transfer details generated. Please make payment and send proof.'
             ]);
         } else {
-            // Card payment (Paystack integration later)
             return response()->json([
                 'success' => true,
                 'data' => [
                     'payment_method' => 'card',
                     'reference' => $reference,
-                    'amount' => $request->pins * 50,
+                    'pins' => $pins,
+                    'amount' => $amount,
+                    'amount_formatted' => '₦' . number_format($amount, 2),
                     'status' => 'pending_payment_gateway',
-                    'message' => 'Payment gateway integration in progress. Contact support for manual processing.'
-                ]
+                    'created_at' => now()->format('Y-m-d H:i:s'),
+                    'note' => 'Payment gateway integration in progress. For now, please use bank transfer or contact support.'
+                ],
+                'message' => 'Card payment integration is in progress. Please use bank transfer for now.'
             ]);
         }
+    }
+
+    /**
+     * Activate a license pin (optional - if you have this feature)
+     */
+    public function activatePin(Request $request)
+    {
+        $request->validate([
+            'pin_code' => 'required|string|size:12',
+        ]);
+        
+        $institutionId = Auth::user()->institution_id;
+        
+        try {
+            // Find the pin
+            $pin = \App\Models\LicensePin::where('pin', $request->pin_code)
+                ->where('status', 'active')
+                ->whereNull('used_by')
+                ->first();
+            
+            if (!$pin) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Invalid or already used license pin'
+                ], 400);
+            }
+            
+            // Assign to institution
+            $pin->used_by = $institutionId;
+            $pin->save();
+            
+            // Record purchase transaction
+            $institution = Institution::find($institutionId);
+            \App\Models\LicenseConsumption::create([
+                'institution_id' => $institutionId,
+                'license_pin_id' => $pin->id,
+                'transaction_type' => 'purchase',
+                'points' => $pin->points,
+                'balance_before' => $this->licenseService->getAvailablePins($institutionId),
+                'balance_after' => $this->licenseService->getAvailablePins($institutionId) + $pin->points,
+                'reference' => 'pin_activation_' . $pin->pin,
+                'description' => "Activated license pin: {$pin->pin}",
+                'metadata' => ['pin_code' => $pin->pin]
+            ]);
+            
+            return response()->json([
+                'success' => true,
+                'message' => 'License pin activated successfully',
+                'data' => [
+                    'pin' => $pin->pin,
+                    'points' => $pin->points,
+                    'new_balance' => $this->licenseService->getAvailablePins($institutionId)
+                ]
+            ]);
+            
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'error' => $e->getMessage()
+            ], 400);
+        }
+    }
+
+    /**
+     * Get license consumption summary (monthly/yearly)
+     */
+    public function consumptionSummary(Request $request)
+    {
+        $institutionId = Auth::user()->institution_id;
+        
+        if (!$institutionId) {
+            return response()->json([
+                'success' => false,
+                'error' => 'No institution found'
+            ], 404);
+        }
+        
+        $period = $request->get('period', 'monthly'); // monthly, yearly
+        
+        if ($period === 'monthly') {
+            $summary = $this->licenseService->getMonthlyConsumption($institutionId);
+        } else {
+            // Implement yearly consumption if needed
+            $summary = [
+                'period' => 'yearly',
+                'total_consumed' => \App\Models\LicenseConsumption::where('institution_id', $institutionId)
+                    ->where('transaction_type', 'exam')
+                    ->sum('points'),
+                'year' => now()->year
+            ];
+        }
+        
+        return response()->json([
+            'success' => true,
+            'data' => $summary
+        ]);
     }
 }

@@ -16,7 +16,7 @@ class LicenseService
     public function calculatePointsRequired(int $students, int $subjects): array
     {
         $pointsNeeded = $students * $subjects;
-        
+
         return [
             'students' => $students,
             'subjects' => $subjects,
@@ -25,21 +25,11 @@ class LicenseService
         ];
     }
 
-    /**
-     * Get institution's available points
-     */
-    public function getAvailablePoints(Institution $institution): int
-    {
-        // Sum of all points from active pins
-        $totalPoints = $this->getTotalPoints($institution);
-        
-        // Sum of consumed points
-        $consumedPoints = LicenseConsumption::where('institution_id', $institution->id)
-            ->where('transaction_type', 'exam')
-            ->sum('points');
-            
-        return max(0, $totalPoints - $consumedPoints);
-    }
+public function getAvailablePoints(Institution $institution): int
+{
+    // SIMPLE - Just read the field!
+    return $institution->license_balance;
+}
 
     /**
      * Get total points purchased by institution
@@ -50,7 +40,7 @@ class LicenseService
             ->where('status', 'active')
             ->where(function ($query) {
                 $query->whereNull('expires_at')
-                      ->orWhere('expires_at', '>', now());
+                    ->orWhere('expires_at', '>', now());
             })
             ->sum('points');
     }
@@ -62,7 +52,7 @@ class LicenseService
     {
         $calculation = $this->calculatePointsRequired($students, $subjects);
         $availablePoints = $this->getAvailablePoints($institution);
-        
+
         return [
             'is_valid' => $availablePoints >= $calculation['points_needed'],
             'available_points' => $availablePoints,
@@ -76,124 +66,78 @@ class LicenseService
         ];
     }
 
-    /**
-     * Consume points for an exam
-     */
+
     public function consumePoints(Institution $institution, array $data): array
-    {
-        return DB::transaction(function () use ($institution, $data) {
-            $validation = $this->validatePointsAvailability(
-                $institution,
-                $data['students'],
-                $data['subjects']
+{
+    return DB::transaction(function () use ($institution, $data) {
+        $pointsNeeded = $data['students'] * $data['subjects'];
+        
+        // ✅ CHECK BALANCE FIELD
+        if ($institution->license_balance < $pointsNeeded) {
+            throw new \Exception(
+                "Insufficient points. Available: {$institution->license_balance}, Required: {$pointsNeeded}"
             );
+        }
+        
+        // ✅ UPDATE BALANCE FIELD
+        $balanceBefore = $institution->license_balance;
+        $institution->license_balance -= $pointsNeeded;
+        $institution->save();
+        
+        // Record consumption...
+        $consumption = LicenseConsumption::create([
+            'institution_id' => $institution->id,
+            'transaction_type' => 'exam',
+            'points' => $pointsNeeded,
+            'balance_before' => $balanceBefore,
+            'balance_after' => $institution->license_balance, // ← This is now correct!
+            // ... other fields
+        ]);
+        
+        return [
+            'success' => true,
+            'points_consumed' => $pointsNeeded,
+            'balance_before' => $balanceBefore,
+            'balance_after' => $institution->license_balance, // ← This is now correct!
+            'reference' => $data['reference'],
+        ];
+    });
+}
 
-            if (!$validation['is_valid']) {
-                throw new \Exception("Insufficient points. Available: {$validation['available_points']}, Required: {$validation['required_points']}");
-            }
 
-            $pointsNeeded = $validation['required_points'];
-            $remainingPoints = $pointsNeeded;
-            $consumedPins = [];
-            $balanceBefore = $validation['available_points'];
-
-            // Find active pins and consume points from them
-            $pins = $institution->activeLicensePins()
-                ->orderBy('created_at')
-                ->get();
-
-            foreach ($pins as $pin) {
-                if ($remainingPoints <= 0) break;
-
-                $pointsToTake = min($pin->points, $remainingPoints);
-                
-                // Update pin points
-                $pin->points -= $pointsToTake;
-                if ($pin->points <= 0) {
-                    $pin->status = 'used';
-                }
-                $pin->save();
-
-                // Record consumption for this pin
-                $consumption = LicenseConsumption::create([
-                    'institution_id' => $institution->id,
-                    'license_pin_id' => $pin->id,
-                    'transaction_type' => 'exam',
-                    'points' => $pointsToTake,
-                    'balance_before' => $balanceBefore,
-                    'balance_after' => $balanceBefore - $pointsToTake,
-                    'reference' => $data['reference'], // exam_id
-                    'description' => $data['description'] ?? "Exam publication: {$data['students']} students × {$data['subjects']} subjects",
-                    'metadata' => [
-                        'exam_data' => $data,
-                        'consumed_from_pin' => $pin->pin,
-                        'points_taken' => $pointsToTake,
-                        'pin_remaining_points' => $pin->points,
-                    ]
-                ]);
-
-                $consumedPins[] = [
-                    'pin' => $pin->pin,
-                    'points_taken' => $pointsToTake,
-                    'remaining_points' => $pin->points,
-                    'consumption_id' => $consumption->id,
-                ];
-
-                $remainingPoints -= $pointsToTake;
-                $balanceBefore -= $pointsToTake;
-            }
-
-            if ($remainingPoints > 0) {
-                throw new \Exception("Failed to consume all required points. Remaining: {$remainingPoints}");
-            }
-
-            return [
-                'success' => true,
-                'total_consumed' => $pointsNeeded,
-                'consumed_pins' => $consumedPins,
-                'remaining_points' => $this->getAvailablePoints($institution),
-                'reference' => $data['reference'],
-            ];
-        });
-    }
-
-    /**
-     * Purchase points (add license pin to institution)
-     */
-    public function purchasePoints(Institution $institution, array $pinData): LicensePin
-    {
-        return DB::transaction(function () use ($institution, $pinData) {
-            // Create or assign license pin
-            $pin = LicensePin::create([
-                'pin' => $pinData['pin'] ?? $this->generatePin(),
-                'points' => $pinData['points'],
-                'amount' => $pinData['amount'] ?? null,
-                'currency' => $pinData['currency'] ?? 'USD',
-                'status' => 'active',
-                'used_by' => $institution->id,
-                'expires_at' => $pinData['expires_at'] ?? null,
-                'metadata' => $pinData['metadata'] ?? null,
-            ]);
-
-            // Record purchase transaction
-            $currentBalance = $this->getAvailablePoints($institution);
-            $newBalance = $currentBalance + $pinData['points'];
-
-            LicenseConsumption::create([
-                'institution_id' => $institution->id,
-                'license_pin_id' => $pin->id,
-                'transaction_type' => 'purchase',
-                'points' => $pinData['points'],
-                'balance_before' => $currentBalance,
-                'balance_after' => $newBalance,
-                'reference' => $pinData['purchase_reference'] ?? 'manual',
-                'description' => $pinData['description'] ?? "Purchased {$pinData['points']} points",
-                'metadata' => $pinData['metadata'] ?? null,
-            ]);
-
-            return $pin;
-        });
-    }
+public function purchasePoints(Institution $institution, array $pinData): LicensePin
+{
+    return DB::transaction(function () use ($institution, $pinData) {
+        // Create pin...
+        $pin = LicensePin::create([
+            'institution_id' => $institution->id,
+            'pin' => $pinData['pin'], // Make sure you have this in $pinData
+            'points' => $pinData['points'],
+            'status' => 'used', // or 'active' depending on your logic
+            'used_at' => now(),
+            // Add other required fields for LicensePin model
+        ]);
+        
+        // ✅ UPDATE THE BALANCE FIELD
+        $balanceBefore = $institution->license_balance;
+        $institution->license_balance += $pinData['points'];
+        $institution->save();
+        
+        // Record consumption...
+        LicenseConsumption::create([
+            'institution_id' => $institution->id,
+            'transaction_type' => 'purchase',
+            'points' => $pinData['points'],
+            'balance_before' => $balanceBefore,
+            'balance_after' => $institution->license_balance,
+            'license_pin_id' => $pin->id, // Link to the created pin
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        
+        return $pin;
+    });
+}
 
     /**
      * Generate unique pin code
@@ -275,10 +219,10 @@ class LicenseService
         if (!$institution) {
             return 0;
         }
-        
+
         $totalPoints = $this->getTotalPoints($institution);
         $availablePoints = $this->getAvailablePoints($institution);
-        
+
         return $totalPoints - $availablePoints;
     }
 
@@ -291,27 +235,27 @@ class LicenseService
         if (!$institution) {
             return ['this_month' => 0, 'last_month' => 0];
         }
-        
+
         $now = now();
         $thisMonthStart = $now->copy()->startOfMonth();
         $lastMonthStart = $now->copy()->subMonth()->startOfMonth();
         $lastMonthEnd = $now->copy()->subMonth()->endOfMonth();
-        
+
         $thisMonthConsumed = LicenseConsumption::where('institution_id', $institutionId)
             ->where('transaction_type', 'exam')
             ->where('created_at', '>=', $thisMonthStart)
             ->sum('points');
-        
+
         $lastMonthConsumed = LicenseConsumption::where('institution_id', $institutionId)
             ->where('transaction_type', 'exam')
             ->whereBetween('created_at', [$lastMonthStart, $lastMonthEnd])
             ->sum('points');
-        
+
         return [
             'this_month' => $thisMonthConsumed,
             'last_month' => $lastMonthConsumed,
-            'percentage_change' => $lastMonthConsumed > 0 
-                ? (($thisMonthConsumed - $lastMonthConsumed) / $lastMonthConsumed) * 100 
+            'percentage_change' => $lastMonthConsumed > 0
+                ? (($thisMonthConsumed - $lastMonthConsumed) / $lastMonthConsumed) * 100
                 : 0
         ];
     }
@@ -334,24 +278,24 @@ class LicenseService
     public function getTransactionHistory($institutionId, $limit = 50, $type = null, $startDate = null, $endDate = null)
     {
         $query = LicenseConsumption::where('institution_id', $institutionId)
-            ->with(['licensePin' => function($q) {
+            ->with(['licensePin' => function ($q) {
                 $q->select('id', 'pin', 'points');
             }])
             ->orderBy('created_at', 'desc');
-        
+
         if ($type) {
             $query->where('transaction_type', $type);
         }
-        
+
         if ($startDate) {
             $query->where('created_at', '>=', $startDate);
         }
-        
+
         if ($endDate) {
             $query->where('created_at', '<=', $endDate);
         }
-        
-        return $query->limit($limit)->get()->map(function($transaction) {
+
+        return $query->limit($limit)->get()->map(function ($transaction) {
             return [
                 'id' => $transaction->id,
                 'type' => $transaction->transaction_type,
@@ -362,8 +306,8 @@ class LicenseService
                 'reference' => $transaction->reference,
                 'created_at' => $transaction->created_at->format('Y-m-d H:i:s'),
                 'pin' => $transaction->licensePin ? $transaction->licensePin->pin : null,
-                'exam_title' => isset($transaction->metadata['exam_data']['exam_title']) 
-                    ? $transaction->metadata['exam_data']['exam_title'] 
+                'exam_title' => isset($transaction->metadata['exam_data']['exam_title'])
+                    ? $transaction->metadata['exam_data']['exam_title']
                     : null
             ];
         });
@@ -376,13 +320,13 @@ class LicenseService
     {
         return LicensePin::where('used_by', $institutionId)
             ->where('status', 'active')
-            ->where(function($query) {
+            ->where(function ($query) {
                 $query->whereNull('expires_at')
-                      ->orWhere('expires_at', '>', now());
+                    ->orWhere('expires_at', '>', now());
             })
             ->select(['id', 'pin', 'points', 'expires_at', 'created_at'])
             ->get()
-            ->map(function($pin) {
+            ->map(function ($pin) {
                 return [
                     'id' => $pin->id,
                     'pin' => $pin->pin,
@@ -394,91 +338,47 @@ class LicenseService
             });
     }
 
-    /**
-     * Consume pins (alias for consumePoints for compatibility)
-     */
+
     public function consumePins($institutionId, $points, $purpose, $reference, $description = null, $metadata = null)
-    {
-        $institution = Institution::find($institutionId);
-        if (!$institution) {
-            throw new \Exception('Institution not found');
-        }
-        
-        // For exam assignments, we need to get student and subject count from metadata
-        if ($purpose === 'exam_assignment' && $metadata) {
-            $examData = [
-                'students' => $metadata['students'] ?? 1,
-                'subjects' => $metadata['subjects'] ?? 1,
-                'reference' => $reference,
-                'description' => $description ?? "Exam assignment",
-                'metadata' => $metadata
-            ];
-            
-            return $this->consumePoints($institution, $examData);
-        }
-        
-        // For general consumption
-        $validation = $this->validatePointsAvailability($institution, 1, $points);
-        
-        if (!$validation['is_valid']) {
-            throw new \Exception("Insufficient points. Available: {$validation['available_points']}, Required: {$points}");
-        }
-        
-        return DB::transaction(function () use ($institution, $points, $purpose, $reference, $description, $metadata) {
-            $balanceBefore = $this->getAvailablePoints($institution);
-            $remainingPoints = $points;
-            $consumedPins = [];
-            
-            $pins = $institution->activeLicensePins()
-                ->orderBy('created_at')
-                ->get();
-            
-            foreach ($pins as $pin) {
-                if ($remainingPoints <= 0) break;
-                
-                $pointsToTake = min($pin->points, $remainingPoints);
-                $pin->points -= $pointsToTake;
-                
-                if ($pin->points <= 0) {
-                    $pin->status = 'used';
-                }
-                $pin->save();
-                
-                LicenseConsumption::create([
-                    'institution_id' => $institution->id,
-                    'license_pin_id' => $pin->id,
-                    'transaction_type' => $purpose,
-                    'points' => $pointsToTake,
-                    'balance_before' => $balanceBefore,
-                    'balance_after' => $balanceBefore - $pointsToTake,
-                    'reference' => $reference,
-                    'description' => $description ?? "Points consumption for {$purpose}",
-                    'metadata' => $metadata
-                ]);
-                
-                $consumedPins[] = [
-                    'pin' => $pin->pin,
-                    'points_taken' => $pointsToTake,
-                    'remaining_points' => $pin->points
-                ];
-                
-                $remainingPoints -= $pointsToTake;
-                $balanceBefore -= $pointsToTake;
-            }
-            
-            if ($remainingPoints > 0) {
-                throw new \Exception("Failed to consume all points. Remaining: {$remainingPoints}");
-            }
-            
-            return [
-                'success' => true,
-                'total_consumed' => $points,
-                'consumed_pins' => $consumedPins,
-                'new_balance' => $this->getAvailablePoints($institution),
-                'reference' => $reference
-            ];
-        });
+{
+    $institution = Institution::find($institutionId);
+    if (!$institution) {
+        throw new \Exception('Institution not found');
     }
+
+    // Check if institution has enough balance
+    if ($institution->license_balance < $points) {
+        throw new \Exception("Insufficient license balance. Available: {$institution->license_balance}, Required: {$points}");
+    }
+
+    return DB::transaction(function () use ($institution, $points, $purpose, $reference, $description, $metadata) {
+        // Direct balance deduction (SIMPLE APPROACH)
+        $balanceBefore = $institution->license_balance;
+        $institution->license_balance -= $points;
+        $institution->save();
+
+        // Create consumption record
+        $consumption = LicenseConsumption::create([
+            'institution_id' => $institution->id,
+            'transaction_type' => $purpose,
+            'points' => $points,
+            'balance_before' => $balanceBefore,
+            'balance_after' => $institution->license_balance,
+            'reference' => $reference,
+            'description' => $description ?? "Points consumption for {$purpose}",
+            'metadata' => $metadata
+        ]);
+
+        return [
+            'success' => true,
+            'points_consumed' => $points,
+            'balance_before' => $balanceBefore,
+            'balance_after' => $institution->license_balance,
+            'reference' => $reference,
+            'consumption_id' => $consumption->id
+        ];
+    });
+}
 
     /**
      * Get institution's license summary
@@ -492,14 +392,14 @@ class LicenseService
                 'error' => 'Institution not found'
             ];
         }
-        
+
         $availablePins = $this->getAvailablePins($institutionId);
         $totalPins = $this->getTotalPins($institutionId);
         $usedPins = $this->getUsedPins($institutionId);
         $monthlyUsage = $this->getMonthlyConsumption($institutionId);
         $upcomingExpirations = $this->getUpcomingExpirations($institutionId);
         $availableLicensePins = $this->getAvailableLicensePins($institutionId);
-        
+
         return [
             'success' => true,
             'data' => [
